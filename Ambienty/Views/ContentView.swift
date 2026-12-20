@@ -50,7 +50,6 @@ struct ContentView: View {
     @State private var sidebarColumn = NavigationSplitViewVisibility.all
     /// The Presets button shows page dots while the user swipes between items
     @State private var isPaging = false
-    /// Width of the Presets pill, so the menu's tap area follows it as its content swaps
     @State private var pagingReset: Task<Void, Never>?
     /// Horizontal offset of the controls while paging between items
     @State private var pageOffset: CGFloat = 0
@@ -65,7 +64,6 @@ struct ContentView: View {
     private static let phoneRowsAboveButton = 3
     private static let padRowsAboveButton = 5
     private var rowsAboveButton: Int { hasSidebar ? Self.padRowsAboveButton : Self.phoneRowsAboveButton }
-    /// All sounds button: distance from the bottom edge and gap above it to the sound block
     /// How far the header and the All sounds button slide when entering fullscreen
     private static let moveOutDistance: CGFloat = 40
     /// Entering fullscreen eases in, coming back eases out
@@ -73,6 +71,7 @@ struct ContentView: View {
     private static let exitAnimation = Animation.easeOut(duration: 0.15)
     /// Gap between the header buttons and the extended block
     private static let extendedGap: CGFloat = 32
+    /// All sounds button: distance from the bottom edge and gap above it to the sound block
     private static let buttonBottomPadding: CGFloat = 28
     private static let buttonTopGap: CGFloat = 20
     /// Space under the sound block: edge → button → gap
@@ -104,6 +103,8 @@ struct ContentView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         // The sidebar's own slide must not drag the sky's centre along frame by frame
         .onChange(of: sidebarColumn) { holdSidebarInset() }
+        // The sidebar takes over from the sheet, which mustn't come back when the window narrows
+        .onChange(of: hasSidebar) { if hasSidebar { isAllSoundsPresented = false } }
         .onChange(of: soundPlayer.currentVolumes) { _, volumes in
             model.mixChanged(volumes)
         }
@@ -141,6 +142,10 @@ struct ContentView: View {
                         .ignoresSafeArea()
                         .onTapGesture(perform: exitAmbientMode)
                         .gesture(DragGesture(minimumDistance: 10).onEnded { _ in exitAmbientMode() })
+                        .accessibilityElement()
+                        .accessibilityLabel("Show controls")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction(.default, exitAmbientMode)
                 }
             }
             // The keyboard only ever shows over a sheet (naming a mix): without this the whole
@@ -294,6 +299,7 @@ struct ContentView: View {
                     .headerIcon()
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Hide controls")
             Spacer()
             // On iPad the mixes are in the sidebar
             if !hasSidebar {
@@ -309,6 +315,7 @@ struct ContentView: View {
                     .headerIcon()
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Archive")
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { settingsFrame = $0 }
         }
         .padding(.horizontal, 16)
@@ -482,7 +489,6 @@ struct ContentView: View {
         showPageDots()
         let target = currentIndex + (dx < 0 ? 1 : -1)
         let canMove = target >= 0 && target <= presets.presets.count
-        // Nothing further that way: resist like a rubber band
         // Follows the finger at half speed, and resists like a rubber band when there's nothing that way
         pageOffset = canMove ? dx * 0.5 : dx * 0.15
     }
@@ -524,9 +530,10 @@ struct ContentView: View {
     /// Starts an empty preset and opens All sounds to fill it.
     private func createPreset() {
         withAnimation(.easeInOut(duration: 0.4)) {
-            model.createPreset()
+            _ = model.createPreset()
         }
-        isAllSoundsPresented = true
+        // With a sidebar the sounds are on screen already
+        isAllSoundsPresented = !hasSidebar
     }
 
     private func showPageDots() {
@@ -542,25 +549,10 @@ struct ContentView: View {
     /// Archives the preset while its name flies off into the settings icon.
     private func archive(_ preset: Preset) {
         flyingTitle = FlyingTitle(text: preset.name, icon: preset.symbol, from: titleFrame)
-        let index = presets.presets.firstIndex { $0.id == preset.id } ?? 0
-        let wasPlaying = !soundPlayer.isPaused
-        presets.archive(preset)
-        // On to the mix that takes its place, or the one before it if it was the last;
-        // Custom only once no saved mixes are left.
-        // No animation on the selection: the flying copy covers the title as it switches
-        let remaining = presets.presets
-        let mix: [(sound: Sound, volume: Float)]
-        if remaining.isEmpty {
-            selectedPresetID = nil
-            mix = allSounds.compactMap { sound in model.customMix[sound.id].map { (sound: sound, volume: $0) } }
-        } else {
-            let next = remaining[min(index, remaining.count - 1)]
-            selectedPresetID = next.id
-            mix = next.sounds
-        }
+        // No animation on the selection: the flying copy covers the title as it switches.
         // The archived sounds' rows fade away as the next mix's come in
-        withAnimation(.easeInOut(duration: 0.4)) {
-            soundPlayer.apply(mix, startPlaying: wasPlaying)
+        model.archive(preset) { switchSounds in
+            withAnimation(.easeInOut(duration: 0.4)) { switchSounds() }
         }
         withAnimation(.easeInOut(duration: 0.5)) {
             flyingTitle?.phase = .landed

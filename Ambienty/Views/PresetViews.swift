@@ -21,7 +21,6 @@ struct PresetEditor: View {
     @State private var cursor: TextSelection?
     @FocusState private var isNameFocused: Bool
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.closeSheet) private var closeSheet
 
     init(edit: PresetEdit, defaultName: String, onDone: @escaping (_ name: String, _ icon: String) -> Void) {
         self.edit = edit
@@ -99,7 +98,7 @@ struct PresetEditor: View {
 
     private func finish() {
         onDone(resolvedName, icon)
-        if let closeSheet { closeSheet() } else { dismiss() }
+        dismiss()
     }
 
     private func iconButton(_ icon: String) -> some View {
@@ -117,7 +116,7 @@ struct PresetEditor: View {
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(icon)
+        .accessibilityLabel(Preset.iconName(icon))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

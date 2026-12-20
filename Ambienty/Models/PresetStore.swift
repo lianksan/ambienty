@@ -35,13 +35,28 @@ struct Preset: Identifiable, Codable, Equatable {
                              "building.2.fill", "tram.fill", "airplane"]),
         ("Focus", ["book.fill", "laptopcomputer", "brain.head.profile", "lightbulb.fill", "target", "hourglass"]),
         ("Calm & mood", ["figure.mind.and.body", "zzz", "heart.fill", "star.fill", "sparkles", "infinity"]),
-        ("Music", ["headphones", "music.note", "waveform", "pianokeys"])
+        ("Music", ["headphones", "music.note", "waveform", "pianokeys", "opticaldisc.fill"])
     ]
-    static let icons = iconSections.flatMap(\.icons)
 
-    var summary: String {
-        sounds.map(\.sound.name).joined(separator: " · ")
-    }
+    /// What VoiceOver calls an icon in the picker
+    static func iconName(_ icon: String) -> String { iconNames[icon] ?? icon }
+    private static let iconNames = [
+        "tree.fill": "Tree", "leaf.fill": "Leaf", "mountain.2.fill": "Mountains", "tent.fill": "Tent",
+        "flame.fill": "Flame", "bird.fill": "Bird", "ladybug.fill": "Ladybug", "fish.fill": "Fish",
+        "cloud.rain.fill": "Rain", "cloud.bolt.rain.fill": "Thunderstorm", "cloud.fog.fill": "Fog",
+        "snowflake": "Snowflake", "wind": "Wind", "sun.max.fill": "Sun", "sunrise.fill": "Sunrise",
+        "sunset.fill": "Sunset", "moon.fill": "Moon", "moon.stars.fill": "Moon and stars",
+        "drop.fill": "Drop", "water.waves": "Waves", "bubbles.and.sparkles.fill": "Bubbles",
+        "sailboat.fill": "Sailboat", "beach.umbrella.fill": "Beach umbrella", "house.fill": "House",
+        "bed.double.fill": "Bed", "fireplace.fill": "Fireplace", "cup.and.saucer.fill": "Cup",
+        "books.vertical.fill": "Books", "building.2.fill": "City", "tram.fill": "Tram",
+        "airplane": "Airplane", "book.fill": "Open book", "laptopcomputer": "Laptop",
+        "brain.head.profile": "Mind", "lightbulb.fill": "Light bulb", "target": "Target",
+        "hourglass": "Hourglass", "figure.mind.and.body": "Meditation", "zzz": "Sleep", "heart.fill": "Heart",
+        "star.fill": "Star", "sparkles": "Sparkles", "infinity": "Infinity", "headphones": "Headphones",
+        "music.note": "Music note", "waveform": "Sound wave", "pianokeys": "Piano",
+        "opticaldisc.fill": "Record"
+    ]
 }
 
 /// Saved presets, persisted in UserDefaults.

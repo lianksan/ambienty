@@ -5,7 +5,6 @@ import AppIntents
 /// What the app and its widgets share: the list of mixes and what plays, kept in the App Group, and
 /// the intents the widgets' toggles run.
 enum SharedConfig {
-    static let appGroup = "group.com.liankevich.FocusTimeApp"
     /// The App Group of the Mac app and its widgets; on macOS the id starts with the Team ID
     static let macAppGroup = "VYJFY9P3W4.com.liankevich.FocusTimeApp"
     /// Kinds of the widgets, to reload them by name
@@ -31,6 +30,13 @@ struct WidgetSnapshot: Codable, Equatable {
         selectedID: WidgetStore.customID, isPlaying: false)
 
     func isOn(_ id: String) -> Bool { isPlaying && selectedID == id }
+}
+
+/// A widget's toggle on its way to the app.
+struct PendingToggle: Codable {
+    var id: String
+    var on: Bool
+    var date: Date
 }
 
 /// Kept in the keychain's shared access group, which, unlike an App Group, a free developer account may
@@ -91,24 +97,26 @@ enum WidgetStore {
     }
 
     /// A toggle that arrived before the app was ready for it; the app takes it up on launch
-    static func setPending(_ command: String?) { save(command?.data(using: .utf8), pendingKey) }
+    static func setPending(id: String, on: Bool) {
+        save(try? JSONEncoder().encode(PendingToggle(id: id, on: on, date: .now)), pendingKey)
+    }
     /// Tells a running app, from whichever process, that a toggle is waiting
     static let pendingNotification = "com.liankevich.ambienty.pendingToggle"
     static func notifyPending() {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                              CFNotificationName(pendingNotification as CFString), nil, nil, true)
     }
-    static func takePending() -> String? {
+    static func takePending() -> PendingToggle? {
         guard let data = load(pendingKey) else { return nil }
         save(nil, pendingKey)
-        return String(data: data, encoding: .utf8)
+        guard let toggle = try? JSONDecoder().decode(PendingToggle.self, from: data) else { return nil }
+        // A pause nobody was running to hear must not silence the app when it is opened later
+        return toggle.on || toggle.date.timeIntervalSinceNow > -30 ? toggle : nil
     }
 }
 
 /// Entry points the app installs; the intents call them when they run in the app's process.
 enum AppHooks {
-    /// Plays the mix, or pauses it if it plays already
-    nonisolated(unsafe) static var toggleMix: ((String) -> Void)?
     /// Plays the mix (true) or pauses it (false)
     nonisolated(unsafe) static var setMix: ((String, Bool) -> Void)?
 }
@@ -146,28 +154,7 @@ struct MixQuery: EntityQuery {
 
 // MARK: - Intents
 
-/// A mix's toggle on a home screen widget. It plays audio, so the system runs it inside the app.
-struct ToggleMixIntent: AudioPlaybackIntent {
-    static let title: LocalizedStringResource = "Play or pause mix"
-    static let isDiscoverable = false
-
-    @Parameter(title: "Mix") var mixID: String
-
-    init() {}
-    init(mixID: String) { self.mixID = mixID }
-
-    func perform() async throws -> some IntentResult {
-        if let toggle = AppHooks.toggleMix {
-            toggle(mixID)
-        } else {
-            WidgetStore.setPending(mixID)
-            WidgetStore.notifyPending()
-        }
-        return .result()
-    }
-}
-
-/// A mix's toggle in Control Center.
+/// A mix's toggle on a home screen widget or in Control Center.
 struct SetMixIntent: SetValueIntent, AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play mix"
     static let isDiscoverable = false
@@ -182,9 +169,15 @@ struct SetMixIntent: SetValueIntent, AudioPlaybackIntent {
     func perform() async throws -> some IntentResult {
         if let set = AppHooks.setMix {
             set(mixID, value)
-        } else if value {
+        } else {
             // Not in the app's process (as on the Mac): the app picks it up
-            WidgetStore.setPending(mixID)
+            if !value {
+                // Should the app be gone, the widget still stops claiming that it plays
+                var snapshot = WidgetStore.read()
+                snapshot.isPlaying = false
+                WidgetStore.write(snapshot)
+            }
+            WidgetStore.setPending(id: mixID, on: value)
             WidgetStore.notifyPending()
         }
         return .result()

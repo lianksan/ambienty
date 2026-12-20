@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import Combine
 import MediaPlayer
 
 /// Plays a mix of looping sounds through one engine.
@@ -13,8 +14,6 @@ final class SoundPlayer: ObservableObject {
     private var resumesAfterInterruption = false
     /// Volume range of a sound; new sounds start at 1
     static let maxVolume: Float = 1.5
-    /// Current variation of sounds that have stages, 0-based
-    @Published private(set) var stages: [Sound.ID: Int] = [:]
     /// Levels of the whole mix, for the background
     let meter = LoudnessMeter()
     /// Each playing sound's own level, for the background
@@ -30,6 +29,8 @@ final class SoundPlayer: ObservableObject {
         /// This sound's own level, for the background
         let envelope = EnvelopeMeter()
         var isConnected = false
+        /// Whether the sound's file is being read right now
+        var isLoading = false
 
         /// 0...1 goes to the node volume, anything above to the boost in decibels
         func apply(volume: Float) {
@@ -55,6 +56,7 @@ final class SoundPlayer: ObservableObject {
     private let loadQueue = DispatchQueue(label: "SoundPlayer.load", qos: .userInitiated)
     private let sounds: [Sound]
     private let commandCenter = MPRemoteCommandCenter.shared()
+    private var cancellables = Set<AnyCancellable>()
 
     /// What the lock screen and Control Center call the playing item: the name of the mix
     var mixTitle: () -> String = { "" }
@@ -95,6 +97,7 @@ final class SoundPlayer: ObservableObject {
         }
         setupRemoteCommands()
         observeSession()
+        observeStore()
     }
 
     // MARK: - Mix
@@ -116,17 +119,11 @@ final class SoundPlayer: ObservableObject {
         }
     }
 
-    /// Library tap: adds the sound (replacing others of an exclusive group), steps through
-    /// its stages while it plays, and removes it after the last one.
+    /// Library tap: adds the sound (replacing others of an exclusive group), or removes it if it
+    /// is already in the mix.
     func select(_ sound: Sound) {
-        guard sound.isAvailable else { return }
         if isActive(sound) {
-            let next = (stages[sound.id] ?? 0) + 1
-            if next < sound.stages {
-                stages[sound.id] = next
-            } else {
-                remove(sound)
-            }
+            remove(sound)
             return
         }
         add(sound)
@@ -135,10 +132,6 @@ final class SoundPlayer: ObservableObject {
                 remove(other)
             }
         }
-    }
-
-    func stage(of sound: Sound) -> Int {
-        stages[sound.id] ?? 0
     }
 
     /// Stops and removes every sound.
@@ -159,7 +152,7 @@ final class SoundPlayer: ObservableObject {
     }
 
     func playRandom() {
-        let candidates = sounds.filter { $0.isAvailable && SoundStore.shared.isReady($0) && (!activeSounds.contains($0) || activeSounds.count > 1) }
+        let candidates = sounds.filter { SoundStore.shared.isReady($0) && (!activeSounds.contains($0) || activeSounds.count > 1) }
         guard let random = (candidates.isEmpty ? sounds : candidates).randomElement() else { return }
         playOnly(random)
     }
@@ -193,7 +186,6 @@ final class SoundPlayer: ObservableObject {
     }
 
     private func add(_ sound: Sound, startPlaying: Bool = true) {
-        guard sound.isAvailable else { return }
         activeSounds.append(sound)
         if startPlaying { isPaused = false }
         updateNowPlayingInfo()
@@ -209,27 +201,66 @@ final class SoundPlayer: ObservableObject {
             let player = AVAudioPlayerNode()
             let channel = Channel(player: player)
             attach(channel, for: sound)
-            loadQueue.async { [weak self] in
-                SoundStore.shared.waitUntilAccessible(fileName)
-                guard let buffer = Self.loadBuffer(named: fileName) else {
-                    // Never downloaded: a saved mix just plays without it
-                    DispatchQueue.main.async {
-                        guard let self, self.channels[sound.id] === channel else { return }
-                        self.remove(sound)
+            load(fileName, for: sound, into: channel)
+        }
+    }
+
+    /// Reads the sound's file and starts it. A sound whose file isn't on the device stays in the mix,
+    /// silent, so a saved mix doesn't lose it; it starts once the file is downloaded.
+    private func load(_ fileName: String, for sound: Sound, into channel: Channel) {
+        guard let player = channel.player, !channel.isConnected, !channel.isLoading else { return }
+        channel.isLoading = true
+        let wasReady = SoundStore.shared.isReady(sound)
+        loadQueue.async { [weak self] in
+            SoundStore.shared.waitUntilAccessible(fileName)
+            let buffer = Self.loadBuffer(named: fileName)
+            DispatchQueue.main.async {
+                channel.isLoading = false
+                // The sound may have been removed while loading
+                guard let self, self.channels[sound.id] === channel else { return }
+                guard let buffer else {
+                    if SoundStore.shared.isReady(sound) {
+                        // Downloaded while this attempt was failing
+                        if !wasReady { self.load(fileName, for: sound, into: channel) }
+                    } else {
+                        self.downloadIfFree(sound)
                     }
                     return
                 }
-                DispatchQueue.main.async {
-                    // The sound may have been removed while loading
-                    guard let self, self.channels[sound.id] === channel else { return }
-                    self.connect(channel, format: buffer.format)
-                    player.scheduleBuffer(buffer, at: nil, options: .loops)
-                    if !self.isPaused { self.startPlayback() }
-                }
+                self.connect(channel, format: buffer.format)
+                player.scheduleBuffer(buffer, at: nil, options: .loops)
+                if !self.isPaused { self.startPlayback() }
             }
-        case .unavailable:
-            break
         }
+    }
+
+    /// Fetches a missing file of the mix unasked only where it costs nothing; over a metered
+    /// connection the sound library asks first
+    private func downloadIfFree(_ sound: Sound) {
+        let store = SoundStore.shared
+        guard store.connection == .free, !store.isReady(sound), !store.isDownloading(sound) else { return }
+        store.download(sound)
+    }
+
+    /// Sounds of the mix that are silent for want of their file start when it arrives
+    private func observeStore() {
+        // Published values arrive before they are stored; the main queue's next turn sees them in place
+        SoundStore.shared.$downloaded.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self else { return }
+            for sound in self.activeSounds {
+                guard case .file(let fileName) = sound.source, SoundStore.shared.isReady(sound),
+                      let channel = self.channels[sound.id] else { continue }
+                self.load(fileName, for: sound, into: channel)
+            }
+        }.store(in: &cancellables)
+        SoundStore.shared.$connection.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self else { return }
+            for sound in self.activeSounds {
+                // One still being read may be on the device after all; if not, its load asks for it
+                guard let channel = self.channels[sound.id], !channel.isConnected, !channel.isLoading else { continue }
+                self.downloadIfFree(sound)
+            }
+        }.store(in: &cancellables)
     }
 
     private func attach(_ channel: Channel, for sound: Sound) {
@@ -250,7 +281,6 @@ final class SoundPlayer: ObservableObject {
 
     private func remove(_ sound: Sound) {
         activeSounds.removeAll { $0 == sound }
-        stages[sound.id] = nil
         // Added again later, it starts over at the default volume
         volumes[sound.id] = nil
         if let channel = channels.removeValue(forKey: sound.id) {
@@ -343,6 +373,14 @@ final class SoundPlayer: ObservableObject {
             @unknown default:
                 break
             }
+        }
+        // Headphones unplugged or out of reach: pause rather than play on through the speaker
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self,
+                  let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+            self.resumesAfterInterruption = false
+            self.pause()
         }
         #endif
         center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in

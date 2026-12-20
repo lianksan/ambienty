@@ -1,6 +1,5 @@
 #if os(macOS)
 import SwiftUI
-import AppKit
 import WrappingHStack
 
 /// The Mac window: a column of mixes, a column of sounds (neither can be closed), and the main
@@ -167,7 +166,7 @@ struct MacContentView: View {
             GeometryReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
-                        // The mix down to its fifth sound fills the window, sitting at the bottom;
+                        // The mix down to its third sound fills the window, sitting at the bottom;
                         // the sounds after that wait below the screen edge, to be scrolled to
                         VStack(spacing: 0) {
                             // Empty space above the mix: a click on it hides everything but the background
@@ -311,6 +310,7 @@ struct MacContentView: View {
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(PillButtonStyle(isCircle: true, isHighlighted: soundPlayer.isPaused))
+                .accessibilityLabel(soundPlayer.isPaused ? "Play" : "Pause")
 
                 Button { isTimerPresented = true } label: {
                     if let remaining = model.timer.remaining {
@@ -356,7 +356,7 @@ struct MacContentView: View {
         .padding(.top, 8)
     }
 
-    /// Sounds from the sixth on, below the window's bottom edge
+    /// Sounds from the fourth on, below the window's bottom edge
     private func moreSounds(height: CGFloat) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(soundPlayer.activeSounds.dropFirst(Self.maxVisibleSounds))) { sound in

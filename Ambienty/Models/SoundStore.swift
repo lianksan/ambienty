@@ -16,7 +16,8 @@ final class SoundStore: ObservableObject {
     @Published private(set) var downloaded: Set<String> = []
     /// File name → 0...1 while downloading
     @Published private(set) var progress: [String: Double] = [:]
-    @Published private(set) var connection = Connection.free
+    /// Offline until the monitor's first report, so nothing downloads before its cost is known
+    @Published private(set) var connection = Connection.offline
 
     #if os(iOS)
     private let lock = NSLock()
@@ -54,7 +55,7 @@ final class SoundStore: ObservableObject {
     }
 
     func isReady(_ sound: Sound) -> Bool {
-        guard case .file(let fileName) = sound.source else { return sound.isAvailable }
+        guard case .file(let fileName) = sound.source else { return true }
         #if os(iOS)
         return !Self.usesOnDemandResources || bundled.contains(fileName) || downloaded.contains(fileName)
         #else

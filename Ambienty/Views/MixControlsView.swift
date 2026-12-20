@@ -220,6 +220,7 @@ struct MixListView: View {
                             .contentTransition(.symbolEffect(.replace))
                     }
                     .buttonStyle(PillButtonStyle(isCircle: true, isHighlighted: soundPlayer.isPaused))
+                    .accessibilityLabel(soundPlayer.isPaused ? "Play" : "Pause")
 
                     Button(action: onTimer) {
                         if let remaining = timer.remaining {
@@ -299,6 +300,8 @@ struct SoundVolumeRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Slider(value: magneticVolume, in: 0...SoundPlayer.maxVolume)
                 .tint(.primary)
+                .accessibilityLabel("\(sound.name) volume")
+                .accessibilityValue("\(Int((volume * 100).rounded()))%")
                 .frame(maxWidth: .infinity)
                 // A light tap each time the slider settles on a magnetic point
                 .sensoryFeedback(.impact(weight: .light), trigger: snappedPoint) { _, point in point != nil }
@@ -618,11 +621,10 @@ struct SheetIconButton: View {
 /// Close button of a sheet, with the header's icon size.
 struct SheetCloseButton: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.closeSheet) private var closeSheet
 
     var body: some View {
         // A plain button, since the system close role draws its own larger glyph
-        SheetIconButton(systemImage: "xmark") { if let closeSheet { closeSheet() } else { dismiss() } }
+        SheetIconButton(systemImage: "xmark") { dismiss() }
             .accessibilityLabel("Close")
     }
 }

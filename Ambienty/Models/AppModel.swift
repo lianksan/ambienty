@@ -1,6 +1,11 @@
 import Foundation
 import Combine
 import WidgetKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// State shared by every window and by the macOS menu bar: what plays, the timer, the saved mixes
 /// and which of them is selected.
@@ -17,7 +22,11 @@ final class AppModel: ObservableObject {
         didSet { soundPlayer.refreshNowPlaying() }
     }
     /// The user's own mix, kept while a preset plays so it can be switched back to
-    @Published var customMix: [String: Float] = [:]
+    @Published private(set) var customMix: [String: Float] = [:]
+    private static let customMixKey = "customMix"
+
+    /// The mix the app started by itself on launch
+    private var launchMix: [String: Float] = [:]
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -39,7 +48,6 @@ final class AppModel: ObservableObject {
 
         // The widgets' toggles run here, and the widgets get this state back
         // (the intents may call from any thread; the player and the views live on the main one)
-        AppHooks.toggleMix = { [weak self] id in DispatchQueue.main.async { self?.toggleMix(id: id) } }
         AppHooks.setMix = { [weak self] id, on in DispatchQueue.main.async { self?.setMix(id: id, on: on) } }
         objectWillChange
             .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
@@ -50,9 +58,12 @@ final class AppModel: ObservableObject {
             guard let player = self?.soundPlayer, !player.isPaused else { return }
             player.pause()
         }
-        soundPlayer.playRandom()
-        // Custom starts as that first sound, so it can be switched back to before any view has seen it
+        // Custom as the user left it; until they have made one, something at random
+        let savedMix = Self.mix(from: Self.loadCustomMix())
+        if savedMix.isEmpty { soundPlayer.playRandom() } else { soundPlayer.apply(savedMix) }
+        // Custom starts as what plays now, so it can be switched back to before any view has seen it
         customMix = soundPlayer.currentVolumes
+        launchMix = customMix
 
         // A toggle that came in while the app was still starting, or that a widget left for the running app
         applyPending()
@@ -63,21 +74,31 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { model.applyPending() }
         }, WidgetStore.pendingNotification as CFString, nil, .deliverImmediately)
         publishWidgetState()
+
+        // Nothing plays once the app is gone, and the widgets would go on saying it does
+        #if os(macOS)
+        let willTerminate = NSApplication.willTerminateNotification
+        #else
+        let willTerminate = UIApplication.willTerminateNotification
+        #endif
+        NotificationCenter.default.publisher(for: willTerminate)
+            .sink { [weak self] _ in self?.publishWidgetState(isTerminating: true) }
+            .store(in: &cancellables)
     }
 
     // MARK: - Widgets
 
     private func applyPending() {
-        if let id = WidgetStore.takePending() { setMix(id: id, on: true) }
+        guard let toggle = WidgetStore.takePending() else { return }
+        setMix(id: toggle.id, on: toggle.on)
+        // The widget may have changed the shared state on its own
+        lastPublished = nil
+        publishWidgetState()
     }
 
     private var selectedMixID: String { currentPreset?.id.uuidString ?? WidgetStore.customID }
 
-    /// Plays the mix, or pauses it if it is the one playing
-    func toggleMix(id: String) {
-        setMix(id: id, on: !(selectedMixID == id && !soundPlayer.isPaused && !soundPlayer.activeSounds.isEmpty))
-    }
-
+    /// Plays the mix (on) or pauses it
     func setMix(id: String, on: Bool) {
         if on {
             if id == WidgetStore.customID {
@@ -93,19 +114,26 @@ final class AppModel: ObservableObject {
                 customMix = soundPlayer.currentVolumes
             }
             if soundPlayer.isPaused { soundPlayer.resume() }
-        } else if selectedMixID == id {
+        } else if selectedMixID == id || playsLaunchSound {
+            // The second case: the app was gone while the widget still showed the mix playing. The tap
+            // launched the app, which started playing Custom, but what was asked for is silence
             soundPlayer.pause()
         }
+    }
+
+    /// Whether the mix is still the one the app started by itself
+    private var playsLaunchSound: Bool {
+        currentPreset == nil && soundPlayer.currentVolumes == launchMix
     }
 
     private var lastPublished: WidgetSnapshot?
 
     /// Tells the widgets which mixes there are and which one plays
-    private func publishWidgetState() {
+    private func publishWidgetState(isTerminating: Bool = false) {
         let mixes = [WidgetMix(id: WidgetStore.customID, name: "Custom", symbol: Preset.customIcon)]
             + presets.presets.map { WidgetMix(id: $0.id.uuidString, name: $0.name, symbol: $0.symbol) }
         let snapshot = WidgetSnapshot(mixes: mixes, selectedID: selectedMixID,
-                                      isPlaying: !soundPlayer.isPaused && !soundPlayer.activeSounds.isEmpty)
+                                      isPlaying: !isTerminating && !soundPlayer.isPaused && !soundPlayer.activeSounds.isEmpty)
         guard snapshot != lastPublished else { return }
         lastPublished = snapshot
         WidgetStore.write(snapshot)
@@ -139,9 +167,21 @@ final class AppModel: ObservableObject {
     func mixChanged(_ volumes: [String: Float]) {
         if let preset = currentPreset {
             presets.update(preset, volumes: volumes)
-        } else {
+        } else if volumes != customMix {
+            // Only the user's own changes are kept for the next launch, not the sound it started with
             customMix = volumes
+            UserDefaults.standard.set(try? JSONEncoder().encode(volumes), forKey: Self.customMixKey)
         }
+    }
+
+    private static func loadCustomMix() -> [String: Float] {
+        UserDefaults.standard.data(forKey: customMixKey)
+            .flatMap { try? JSONDecoder().decode([String: Float].self, from: $0) } ?? [:]
+    }
+
+    /// Stored volumes as sounds in library order, skipping ones that no longer exist
+    private static func mix(from volumes: [String: Float]) -> [(sound: Sound, volume: Float)] {
+        allSounds.compactMap { sound in volumes[sound.id].map { (sound: sound, volume: $0) } }
     }
 
     /// Plays the item at this index (0 is Custom).
@@ -151,8 +191,7 @@ final class AppModel: ObservableObject {
         guard index != currentIndex else { return }
         if index == 0 {
             selectedPresetID = nil
-            let mix = allSounds.compactMap { sound in customMix[sound.id].map { (sound: sound, volume: $0) } }
-            soundPlayer.apply(mix, startPlaying: !paging)
+            soundPlayer.apply(Self.mix(from: customMix), startPlaying: !paging)
         } else {
             let preset = presets.presets[index - 1]
             selectedPresetID = preset.id
@@ -178,7 +217,8 @@ final class AppModel: ObservableObject {
 
     /// Moves a preset to the archive and plays what takes its place: the mix after it, or the one
     /// before it if it was the last; Custom only once no saved mixes are left.
-    func archive(_ preset: Preset) {
+    /// - applying: wraps the switch of the sounds alone, to animate it without the selection
+    func archive(_ preset: Preset, applying: (() -> Void) -> Void = { $0() }) {
         let index = presets.presets.firstIndex { $0.id == preset.id } ?? 0
         let wasPlaying = !soundPlayer.isPaused
         presets.archive(preset)
@@ -186,12 +226,12 @@ final class AppModel: ObservableObject {
         let mix: [(sound: Sound, volume: Float)]
         if remaining.isEmpty {
             selectedPresetID = nil
-            mix = allSounds.compactMap { sound in customMix[sound.id].map { (sound: sound, volume: $0) } }
+            mix = Self.mix(from: customMix)
         } else {
             let next = remaining[min(index, remaining.count - 1)]
             selectedPresetID = next.id
             mix = next.sounds
         }
-        soundPlayer.apply(mix, startPlaying: wasPlaying)
+        applying { soundPlayer.apply(mix, startPlaying: wasPlaying) }
     }
 }

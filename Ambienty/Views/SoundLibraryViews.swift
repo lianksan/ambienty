@@ -1,8 +1,8 @@
 import SwiftUI
 import WrappingHStack
 
-/// Full sound library. Tap a sound to add it to the mix, tap again to step through its
-/// stages or take it out. Sounds without audio yet are drawn dashed and do nothing.
+/// Full sound library. Tap a sound to add it to the mix, tap again to take it
+/// out. Sounds that aren't on the device yet are drawn as an outline and download first.
 struct AllSoundsSheet: View {
     @ObservedObject var soundPlayer: SoundPlayer
     @ObservedObject private var store = SoundStore.shared
@@ -12,8 +12,6 @@ struct AllSoundsSheet: View {
     /// The "Sounds" block of the iPad sidebar rather than a sheet: a header with Clear, then the
     /// list at full height, scrolled by the sidebar itself
     var isPanel = false
-    /// The panel's "Sounds" heading; the Mac window leaves it out
-    var showsTitle = true
     /// What Clear removed, until something new plays
     @State private var clearedMix: [(sound: Sound, volume: Float)]?
     /// Whether the cleared mix was playing; Undo brings a paused mix back paused
@@ -47,7 +45,7 @@ struct AllSoundsSheet: View {
             withAnimation(.snappy) { soundPlayer.select(sound) }
             return
         }
-        guard sound.isAvailable, !store.isDownloading(sound) else { return }
+        guard !store.isDownloading(sound) else { return }
         switch store.connection {
         case .offline:
             downloadMessage = "Need internet connection to download"
@@ -61,6 +59,8 @@ struct AllSoundsSheet: View {
     private func startDownload(_ sound: Sound) {
         store.download(sound) { success in
             if success {
+                // One already in the mix was only missing its file; the player starts it by itself
+                guard !soundPlayer.isActive(sound) else { return }
                 withAnimation(.snappy) { soundPlayer.select(sound) }
             } else {
                 downloadMessage = store.connection == .offline
@@ -98,11 +98,9 @@ struct AllSoundsSheet: View {
         #else
         VStack(spacing: 0) {
             HStack {
-                if showsTitle {
-                    Text("Sounds")
-                        .font(MixListView.titleFont)
-                        .accessibilityAddTraits(.isHeader)
-                }
+                Text("Sounds")
+                    .font(MixListView.titleFont)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 clearControls
             }
@@ -254,7 +252,6 @@ struct AllSoundsSheet: View {
             SoundChip(sound: sound,
                       shape: group.isExclusive ? .rounded : .capsule,
                       isActive: soundPlayer.isActive(sound),
-                      stage: soundPlayer.stage(of: sound),
                       isDownloaded: store.isReady(sound),
                       progress: sound.fileName.flatMap { store.progress[$0] }) {
                 tap(sound)
@@ -287,14 +284,13 @@ private struct SoundChip: View {
     let sound: Sound
     let shape: Shape
     let isActive: Bool
-    let stage: Int
     var isDownloaded = true
     /// 0...1 while the file downloads
     var progress: Double?
     var action: () -> Void
 
     /// In the catalogue, but the file isn't on the device yet
-    private var needsDownload: Bool { sound.isAvailable && !isDownloaded }
+    private var needsDownload: Bool { !isDownloaded }
 
     var body: some View {
         Button(action: action) {
@@ -305,22 +301,16 @@ private struct SoundChip: View {
                 }
                 Text(sound.name)
                     .font(.body)
-                if sound.stages > 0 {
-                    StageDots(count: sound.stages, current: isActive ? stage : nil)
-                        .opacity(isActive ? 1 : (sound.isAvailable ? 0.4 : 0.3))
-                }
             }
             .foregroundStyle(isActive ? Color.black : .primary)
-            .opacity(!sound.isAvailable ? 0.7 : (needsDownload ? (progress != nil ? 0.9 : 0.65) : 1))
+            .opacity(needsDownload ? (progress != nil ? 0.9 : 0.65) : 1)
             .frame(height: 44)
             .padding(.horizontal, 12)
             .background { background }
             .contentShape(chipShape)
         }
         .buttonStyle(.plain)
-        .disabled(!sound.isAvailable)
-        .accessibilityValue(!sound.isAvailable ? "Coming soon"
-                            : needsDownload ? (progress != nil ? "Downloading" : "Not downloaded")
+        .accessibilityValue(needsDownload ? (progress != nil ? "Downloading" : "Not downloaded")
                             : (isActive ? "Playing" : ""))
     }
 
@@ -330,7 +320,7 @@ private struct SoundChip: View {
 
     @ViewBuilder
     private var background: some View {
-        if !sound.isAvailable || needsDownload {
+        if needsDownload {
             // Outline; while the file downloads it fills from left to right
             chipShape
                 .stroke(Color.fillQuaternary, lineWidth: 2)
@@ -403,29 +393,6 @@ private struct DownloadPrompt: View {
     private var detail: String {
         let size = sound.fileName.flatMap(SoundStore.size(of:))?.fileSizeText
         return [size, "You're not on Wi-Fi, so this may use mobile data."].compactMap { $0 }.joined(separator: " · ")
-    }
-}
-
-/// Dots showing which variation of a sound plays, two to a column, columns side by side.
-private struct StageDots: View {
-    let count: Int
-    let current: Int?
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 2) {
-            ForEach(Array(stride(from: 0, to: count, by: 2)), id: \.self) { first in
-                VStack(spacing: 4) {
-                    ForEach(first..<min(first + 2, count), id: \.self) { index in
-                        Circle()
-                            .fill(index == current ? AnyShapeStyle(.foreground) : AnyShapeStyle(.clear))
-                            .strokeBorder(.foreground, lineWidth: 1)
-                            .frame(width: 4, height: 4)
-                    }
-                }
-            }
-        }
-        .frame(height: 12)
-        .padding(.leading, 2)
     }
 }
 

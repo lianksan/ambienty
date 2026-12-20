@@ -46,9 +46,10 @@ final class CountdownTimer: ObservableObject {
 }
 
 extension Int {
-    /// Remaining time on the timer button: "24m 5s"
+    /// Remaining time on the timer button: "24m 5s", or "1h 2m 9s" from an hour up
     var timerButtonString: String {
-        "\(self / 60)m \(self % 60)s"
+        let h = self / 3600, m = (self % 3600) / 60, s = self % 60
+        return h > 0 ? "\(h)h \(m)m \(s)s" : "\(m)m \(s)s"
     }
 }
 

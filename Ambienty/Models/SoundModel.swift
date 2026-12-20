@@ -6,8 +6,6 @@ enum SoundSource: Equatable {
     case file(String)
     /// Synthesised in real time
     case generated(Signal)
-    /// Listed in the catalogue, audio not there yet
-    case unavailable
 }
 
 /// How a sound's lines behave in the background nebula. The shape of a line is always the
@@ -36,14 +34,10 @@ struct Sound: Identifiable, Equatable, Hashable {
     let name: String
     let icon: String?
     let source: SoundSource
-    /// Variations a tap cycles through while the sound plays; 0 means none
-    var stages = 0
     /// How this sound's lines move in the background
     var character: ThreadCharacter = .steady
     /// Colour of this sound's lines in the background, RGB 0...1
     var tint = SIMD3<Float>(0.75, 0.85, 1)
-
-    var isAvailable: Bool { source != .unavailable }
 
     /// Name of the bundled file, for sounds that come from one
     var fileName: String? {

@@ -137,7 +137,7 @@ struct MacPresetEditor: View {
                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(icon)
+        .accessibilityLabel(Preset.iconName(icon))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

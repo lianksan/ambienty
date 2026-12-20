@@ -1,6 +1,5 @@
 import Foundation
 
-/// Looping sound from a bundled file.
 /// Line colour from a hex code, 0xRRGGBB
 private func rgb(_ hex: UInt32) -> SIMD3<Float> {
     SIMD3(Float((hex >> 16) & 0xFF), Float((hex >> 8) & 0xFF), Float(hex & 0xFF)) / 255
@@ -14,6 +13,7 @@ private func hue(_ h: Float) -> SIMD3<Float> {
     return 0.25 + 0.75 * c
 }
 
+/// Looping sound from a bundled file.
 private func file(_ group: String, _ name: String, _ fileName: String, _ character: ThreadCharacter, _ tint: UInt32,
                   icon: String? = nil, id: String? = nil) -> Sound {
     Sound(id: id ?? "\(group).\(name.lowercased().replacingOccurrences(of: " ", with: "-"))",
